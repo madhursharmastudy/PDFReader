@@ -27,6 +27,8 @@ interface Props {
   onHighlightLabels: (labels: HighlightLabels) => void;
   wheelPaging: boolean;
   onWheelPaging: (on: boolean) => void;
+  noteLines: boolean;
+  onNoteLines: (on: boolean) => void;
   scanLanguages: ScanLanguage[];
   onScanLanguages: (languages: ScanLanguage[]) => void;
   onOpenChangelog: () => void;
@@ -186,7 +188,7 @@ function StoredData() {
   </details>;
 }
 
-export function SettingsDialog({ initialSection = "General", theme, onTheme, night, onNight, dictionaryMode, onDictionaryMode, highlightLabels, onHighlightLabels, wheelPaging, onWheelPaging, scanLanguages, onScanLanguages, onOpenChangelog, onClose }: Props) {
+export function SettingsDialog({ initialSection = "General", theme, onTheme, night, onNight, dictionaryMode, onDictionaryMode, highlightLabels, onHighlightLabels, wheelPaging, onWheelPaging, noteLines, onNoteLines, scanLanguages, onScanLanguages, onOpenChangelog, onClose }: Props) {
   const desktop = window.folioDesktop;
   const ai = desktop?.ai;
   const [error, setError] = useState<string | null>(null);
@@ -268,6 +270,9 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
         <Section title="Reading">
           <Row label="Scroll one page at a time" hint="Turn a page with each mouse wheel click or trackpad swipe.">
             <Switch label="Scroll one page at a time" checked={wheelPaging} onChange={onWheelPaging} />
+          </Row>
+          <Row label="Show note lines" hint="Dotted lines from each note in the Notes tab to its highlight on the page.">
+            <Switch label="Show note lines" checked={noteLines} onChange={onNoteLines} />
           </Row>
           <Row label="Scan languages" hint="Download languages once to recognize scans offline.">
             <ScanLanguagePicker value={scanLanguages} onChange={onScanLanguages} />

@@ -58,6 +58,7 @@ import { OcrSession, copyWithText, savedMessage } from "./lib/ocr";
 import { restoreForOpen } from "./lib/ocr/session/restore";
 import { finishTextOnClickAway } from "./textEditing";
 import { drawShapes, type Shape } from "./shapes";
+import { dragArea, dragErase } from "./areaTools";
 import { enableWheelPaging } from "./wheelPaging";
 import { LinkHistory, type HistoryState } from "./linkHistory";
 
@@ -204,6 +205,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [scale, setScale] = useState(1);
   const [wheelPaging, setWheelPaging] = useState(() => readSetting("folio:wheel-paging") === "1");
   const wheelPagingRef = useRef(wheelPaging);
+  const [noteLines, setNoteLines] = useState(() => readSetting("folio:note-lines") !== "0");
   wheelPagingRef.current = wheelPaging;
   const [rotation, setRotation] = useState(0);
   const [sidebar, setSidebar] = useState(() => readSetting("folio:sidebar") !== "0" && window.innerWidth > 760);
@@ -215,6 +217,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   spreadRef.current = spread;
   const [night, setNight] = useState(() => readSetting("folio:night") === "1");
   const [tool, setTool] = useState<Tool>("select");
+  // Area (fill a rectangle with a highlight color) and Eraser work on the page while Select is the pdf.js mode.
+  const [extra, setExtra] = useState<"area" | "eraser" | null>(null);
   const [highlightLabels, setHighlightLabels] = useState<HighlightLabels>(readHighlightLabels);
   const highlightPalette = useMemo(() => labelledHighlights(highlightLabels), [highlightLabels]);
   const [drawTool, setDrawTool] = useState<"Pen" | Shape>("Pen");
@@ -761,6 +765,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   };
 
   const chooseTool = async (next: Tool, editContent = false) => {
+    setExtra(null);
     if (!editContent) imageLoad.current++;
     if (contentRef.current && !(await contentRef.current.finish())) return false;
     const v = viewerRef.current!;
@@ -852,6 +857,25 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const highlightColor = colors.highlight ?? HIGHLIGHTS[0].hex;
   const toolRef = useRef(tool);
   toolRef.current = tool;
+  const swatchLabel = (hex: string) => highlightLabels[hex.toLowerCase()] ?? "";
+  const pickExtra = async (next: "area" | "eraser") => {
+    if (extra === next) { setExtra(null); return; }
+    if (contentEditing) { flash("Exit edit mode first"); return; }
+    if (tool !== "select") await chooseTool("select");
+    setExtra(next);
+  };
+  useEffect(() => { if (tool !== "select" || contentEditing) setExtra(null); }, [tool, contentEditing]);
+  useEffect(() => {
+    if (!doc || !extra || tool !== "select" || contentEditing) return;
+    const surface = containerRef.current!;
+    surface.classList.add("extra-tool");
+    const stop = extra === "area"
+      ? dragArea(surface, viewerRef.current!, highlightColor, (page, rect) => {
+        void markupRef.current!.addArea(page, rect, highlightColor).catch(() => flash("Couldn't fill that area"));
+      })
+      : dragErase(surface, (x, y) => { markupRef.current?.eraseAt(x, y); });
+    return () => { stop(); surface.classList.remove("extra-tool"); };
+  }, [doc, extra, tool, contentEditing, highlightColor, flash]);
 
   const quickHighlight = async (hex: string, note = "") => {
     const info = selection;
@@ -1222,6 +1246,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       }
       if (event.key === "folio:night") setNight(event.newValue === "1");
       if (event.key === "folio:wheel-paging") setWheelPaging(event.newValue === "1");
+      if (event.key === "folio:note-lines") setNoteLines(event.newValue !== "0");
       if (event.key === "folio:scan-language" || event.key === null) setScanLanguages(scanLanguagesFrom(event.newValue));
     };
     window.addEventListener("storage", sync);
@@ -1512,9 +1537,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
               {TOOLS.map((t) => (
                 <button
                   key={t.id}
-                  className={!contentEditing && tool === t.id ? "on" : ""}
+                  className={!contentEditing && tool === t.id && !(t.id === "select" && extra) ? "on" : ""}
                   aria-label={t.label}
-                  aria-pressed={!contentEditing && tool === t.id}
+                  aria-pressed={!contentEditing && tool === t.id && !(t.id === "select" && extra)}
                   onClick={() => chooseTool(t.id)}
                   title={`${t.id === "highlight" ? "Automatically highlight selected text" : t.label} (${t.key})`}
                 >
@@ -1523,6 +1548,10 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
                 </button>
               ))}
               <button onClick={startSigning} aria-label="Sign" title="Add a signature"><Icon name="signature" size={16} /><span>Sign</span></button>
+              <button className={extra === "area" ? "on" : ""} aria-pressed={extra === "area"} aria-label="Area"
+                title="Drag a box to fill an area with the highlight color" onClick={() => void pickExtra("area")}><Icon name="grid" size={16} /><span>Area</span></button>
+              <button className={extra === "eraser" ? "on" : ""} aria-pressed={extra === "eraser"} aria-label="Eraser"
+                title="Drag over highlights, drawings or text boxes to remove them" onClick={() => void pickExtra("eraser")}><Icon name="trash" size={16} /><span>Eraser</span></button>
               <button className={contentEditing ? "on edit-mode-toggle" : "edit-mode-toggle"} aria-pressed={contentEditing}
                 aria-label={contentEditing ? "Exit edit mode" : "Edit mode"} title={contentEditing ? "Exit edit mode" : "Edit existing text and images"}
                 onClick={() => contentEditing ? leaveEditMode() : chooseTool("select", true)}>
@@ -1641,6 +1670,23 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             </>
           )}
 
+          {doc && !contentEditing && extra && (
+            <div className="color-pill" role="toolbar" aria-label={extra === "area" ? "Area options" : "Eraser options"}>
+              {extra === "area" ? (
+                <div className="color-options" role="radiogroup" aria-label="Fill color">
+                  {highlightPalette.map((c) => (
+                    <button key={c.hex} role="radio" aria-checked={highlightColor === c.hex} title={c.name}
+                      className={(highlightColor === c.hex ? "on" : "") + (swatchLabel(c.hex) ? " labelled" : "")}
+                      style={{ "--swatch": c.hex } as React.CSSProperties}
+                      onClick={() => setColors((prev) => ({ ...prev, highlight: c.hex }))}>{swatchLabel(c.hex)}</button>
+                  ))}
+                </div>
+              ) : <span className="extra-hint">Drag over a highlight, drawing or text box to remove it</span>}
+              <span className="divider" />
+              <button className="pill-done" onClick={() => setExtra(null)}>Done</button>
+            </div>
+          )}
+
           {doc && !contentEditing && PALETTE[tool] && (
             <div className="color-pill" role="toolbar" aria-label="Annotation options">
               {tool === "ink" && (
@@ -1661,13 +1707,13 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
                 {(tool === "highlight" ? highlightPalette : PALETTE[tool]!).map((c) => (
                   <button
                     key={c.hex}
-                    className={colors[tool] === c.hex ? "on" : ""}
+                    className={(colors[tool] === c.hex ? "on" : "") + (tool === "highlight" && swatchLabel(c.hex) ? " labelled" : "")}
                     style={{ "--swatch": c.hex } as React.CSSProperties}
                     onClick={() => chooseColor(c.hex)}
                     title={c.name}
                     role="radio"
                     aria-checked={colors[tool] === c.hex}
-                  />
+                  >{tool === "highlight" ? swatchLabel(c.hex) : ""}</button>
                 ))}
               </div>
               <span className="divider" />
@@ -1861,13 +1907,18 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
           try { localStorage.setItem("folio:wheel-paging", next ? "1" : "0"); }
           catch { flash("Page scrolling changed, but couldn't save the preference."); }
         }}
+        noteLines={noteLines} onNoteLines={(next) => {
+          setNoteLines(next);
+          try { localStorage.setItem("folio:note-lines", next ? "1" : "0"); }
+          catch { flash("Note lines changed, but couldn't save the preference."); }
+        }}
         onOpenChangelog={() => setDialog("changelog")} onClose={() => setDialog(null)} />}
       {/* Closing goes back to Settings, where the changelog is opened from. */}
       {dialog === "changelog" && <ChangelogDialog onClose={() => setDialog("settings")} />}
       {dialog === "upgrade" && <ChangelogDialog upgradeNotes={upgradeNotes} onClose={() => setDialog(null)} />}
       {doc && imageView && <ImageViewer pdf={doc.pdf} target={imageView} onClose={() => setImageView(null)} />}
       {dialog === "url" && <OpenUrlDialog key={linkDraft} initial={linkDraft} onClose={() => setDialog(null)} onSubmit={(url) => { setDialog(null); tabs.open([{ kind: "url", name: new URL(url).hostname, url }]); }} />}
-      <NoteLinks markupRef={markupRef} stage={container} active={!!doc && active && sidebar && sidebarTab === "notes" && !dialog} />
+      <NoteLinks markupRef={markupRef} stage={container} active={noteLines && !!doc && active && sidebar && sidebarTab === "notes" && !dialog} />
       {active && doc && !contentEditing && tool === "select" && !dialog && !signing && !imageView && !pending && viewerRef.current && busRef.current &&
         <SignatureFields key={doc.id} pdf={doc.pdf} viewer={viewerRef.current} bus={busRef.current}
           stampRects={stampRects} placing={!!pendingStamp} onSign={addSignature}

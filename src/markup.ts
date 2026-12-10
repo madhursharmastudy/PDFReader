@@ -57,6 +57,13 @@ const toHex = (color: unknown) =>
 
 const newId = () => crypto.randomUUID();
 
+function distanceToSegment(x: number, y: number, a: number[], b: number[]) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const length = dx * dx + dy * dy;
+  const t = length ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / length)) : 0;
+  return Math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy));
+}
+
 export interface MarkupState {
   marks: Mark[];
   note: string;
@@ -310,6 +317,65 @@ export class MarkupController {
     this.sync();
   }
 
+  /** Fills a rectangle with a see-through color. It is a highlight, so it gets a note, a color meaning and a line. */
+  async addArea(page: number, rect: number[], color: string) {
+    const layer = this.#ui?.getLayer(page);
+    if (!layer) throw new Error("The page is not ready.");
+    const [x1, y1, x2, y2] = rect;
+    const editor = await layer.deserialize({
+      annotationType: AnnotationEditorType.HIGHLIGHT,
+      color: [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)),
+      thickness: 12,
+      quadPoints: Float32Array.from([x1, y2, x2, y2, x1, y1, x2, y1]),
+      pageIndex: page, rect, rotation: 0, deleted: false, annotationElementId: null,
+    });
+    if (this.#ui?.getLayer(page) !== layer) return;
+    if (!editor) throw new Error("The area could not be created.");
+    editor.__folioText = "Area";
+    layer.add(editor);
+    layer.div.hidden = false;
+    this.sync();
+  }
+
+  /** Removes the highlight, drawing, shape or text box under a point. Returns whether one was removed. */
+  eraseAt(clientX: number, clientY: number): boolean {
+    this.sync();
+    const highlight = this.markAt(clientX, clientY);
+    if (highlight) { this.remove(highlight.id); return true; }
+    for (const editor of this.#liveEditors()) {
+      const id = editor.__folioMark;
+      const type = editor.constructor._type;
+      if (!id || (type !== "ink" && type !== "freetext")) continue;
+      const view = this.#viewer.getPageView(editor.pageIndex) as unknown as
+        { div?: HTMLElement; viewport?: { convertToViewportPoint(x: number, y: number): number[] } } | undefined;
+      const surface = view?.div?.querySelector(".canvasWrapper") ?? view?.div;
+      if (!surface || !view?.viewport) continue;
+      const box = surface.getBoundingClientRect();
+      if (clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) continue;
+      let hit = false;
+      const paths = (this.#known.get(id)?.data.paths as { points?: ArrayLike<ArrayLike<number>> } | undefined)?.points;
+      if (type === "ink" && paths && paths.length) {
+        for (const line of Array.from(paths)) {
+          const flat = Array.from(line);
+          let previous: number[] | null = null;
+          for (let i = 0; i + 1 < flat.length && !hit; i += 2) {
+            const p = view.viewport.convertToViewportPoint(flat[i], flat[i + 1]);
+            const point = [box.left + p[0], box.top + p[1]];
+            if (previous) hit = distanceToSegment(clientX, clientY, previous, point) <= 8;
+            else hit = Math.hypot(clientX - point[0], clientY - point[1]) <= 8;
+            previous = point;
+          }
+          if (hit) break;
+        }
+      } else {
+        const r = editor.div?.getBoundingClientRect();
+        hit = !!r && clientX >= r.left - 4 && clientX <= r.right + 4 && clientY >= r.top - 4 && clientY <= r.bottom + 4;
+      }
+      if (hit) { this.remove(id); return true; }
+    }
+    return false;
+  }
+
   scheduleSync() {
     window.clearTimeout(this.#syncTimer);
     this.#syncTimer = window.setTimeout(() => this.sync(), 250);
@@ -341,7 +407,7 @@ export class MarkupController {
       if (!editor.__folioMark) {
         editor.__folioMark = newId();
         fresh.push(editor.__folioMark);
-        if (data.quadPoints) editor.__folioText = this.#selectionText;
+        if (data.quadPoints && !editor.__folioText) editor.__folioText = this.#selectionText;
       }
       const previous = this.#known.get(editor.__folioMark);
       const type = SAVED_TYPES[editor.constructor._type!];

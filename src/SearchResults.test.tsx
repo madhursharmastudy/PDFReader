@@ -97,14 +97,14 @@ describe("SearchResults", () => {
     expect(heading()).toBe("Matching pages 0");
   });
 
-  it("lists each page with its matches and the words around the first one", async () => {
+  it("lists every match with its page, its line and the words around it", async () => {
     const { pdf } = makePdf({ 1: [{ str: "see the needle here" }], 3: [{ str: "x needle y needle" }] });
     await mount(pdf, makeController({ 1: { offsets: [8], length: 6 }, 3: { offsets: [2, 11], length: 6 } }));
     await settle();
     expect(heading()).toBe("Matching pages 2");
-    expect(rows().map((r) => r.getAttribute("aria-label"))).toEqual(["Go to page 1, 1 matches", "Go to page 3, 2 matches"]);
-    expect(rows()[0].querySelector("strong")!.textContent).toBe("Page 1 1 match");
-    expect(rows()[1].querySelector("strong")!.textContent).toBe("Page 3 2 matches");
+    expect(rows().map((r) => r.getAttribute("aria-label"))).toEqual(["Go to page 1, line 1", "Go to page 3, line 1", "Go to page 3, line 1"]);
+    expect(rows()[0].querySelector("strong")!.textContent).toBe("Page 1 Line 1");
+    expect(rows()[2].querySelector("strong")!.textContent).toBe("Page 3 Line 1");
     expect(rows()[0].querySelector("mark")!.textContent).toBe("needle");
     expect(rows()[0].textContent).toContain("see the needle here");
   });
@@ -204,16 +204,16 @@ describe("SearchResults", () => {
     expect(container.textContent).toContain("Search above");
   });
 
-  it("shows the first 100 matching pages and says so", async () => {
+  it("lists every match when there are many pages", async () => {
     const { pdf, getPage } = makePdf(manyPages(120));
     await mount(pdf, makeController(manyMatches(120)));
     await settle();
     await settle(); // the list is built in slices of ten, with a pause between
     for (let i = 0; i < 12; i++) await settle(1);
     expect(heading()).toBe("Matching pages 120");
-    expect(rows()).toHaveLength(100);
-    expect(getPage).toHaveBeenCalledTimes(100);
-    expect(container.textContent).toContain("Showing the first 100 matching pages");
+    expect(rows()).toHaveLength(120);
+    expect(getPage).toHaveBeenCalledTimes(120);
+    expect(container.textContent).not.toContain("Showing the first");
   });
 
   it("does not say the list is cut when everything is shown", async () => {
@@ -222,7 +222,7 @@ describe("SearchResults", () => {
     await settle();
     for (let i = 0; i < 3; i++) await settle(1);
     expect(rows()).toHaveLength(12);
-    expect(container.textContent).not.toContain("Showing the first 100");
+    expect(container.textContent).not.toContain("Showing the first");
   });
 
   it("shows the first slice of results while it reads on", async () => {
