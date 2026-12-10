@@ -128,7 +128,7 @@ function MarkCard({ mark, labels, onReveal, onNote, onRemove, onAsk }: {
 }) {
   const note = useDebouncedField(mark.note, (v) => onNote(mark.id, v.trim()));
   return (
-    <li className="mark-card" style={{ "--mark": mark.color } as React.CSSProperties}>
+    <li className="mark-card" data-mark-id={mark.id} style={{ "--mark": mark.color } as React.CSSProperties}>
       <button className="mark-quote" onClick={() => onReveal(mark.id)} title="Show on page">
         <span className="mark-page">p. {mark.page + 1}</span>
         {mark.type === "highlight" && labels[mark.color.toLowerCase()] && <span className="mark-label">{labels[mark.color.toLowerCase()]}</span>}

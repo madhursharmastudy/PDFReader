@@ -562,6 +562,23 @@ export class MarkupController {
     this.#scheduleSave();
   }
 
+  /** Screen position of a highlight's first line (left edge, middle), for lines drawn from the Notes list. */
+  markAnchor(markId: string): { x: number; y: number } | null {
+    const mark = this.#known.get(markId);
+    if (!mark || mark.type !== "highlight") return null;
+    const quads = (mark.data.quadPoints ?? this.#editorFor(markId)?.serialize(false)?.quadPoints) as ArrayLike<number> | undefined;
+    if (!quads || quads.length < 8) return null;
+    let view: { div?: HTMLElement; viewport?: { convertToViewportPoint(x: number, y: number): number[] } } | undefined;
+    try { view = this.#viewer.getPageView(mark.page) as unknown as typeof view; } catch { return null; }
+    const surface = view?.div?.querySelector(".canvasWrapper") ?? view?.div;
+    if (!surface || !view?.viewport) return null;
+    const box = surface.getBoundingClientRect();
+    const q = Array.from(quads);
+    const corners = [0, 2, 4, 6].map((k) => view!.viewport!.convertToViewportPoint(q[k], q[k + 1]));
+    const xs = corners.map((c) => c[0]), ys = corners.map((c) => c[1]);
+    return { x: box.left + Math.min(...xs), y: box.top + (Math.min(...ys) + Math.max(...ys)) / 2 };
+  }
+
   /** Scrolls a mark into view and briefly pulses it. */
   reveal(markId: string) {
     const mark = this.#known.get(markId);

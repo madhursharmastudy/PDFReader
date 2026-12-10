@@ -114,8 +114,8 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "Forward-Future",
-        "repo": "folio-releases",
+        "owner": "madhursharmastudy",
+        "repo": "PDFReader",
         "releaseType": "release"
       }
     ],
