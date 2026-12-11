@@ -55,18 +55,29 @@ export function dragArea(container: HTMLElement, viewer: PDFViewer, color: strin
   return () => listeners.abort();
 }
 
-/** Press on a page and drag: `erase` runs for every point the pointer passes over. */
-export function dragErase(container: HTMLElement, erase: (clientX: number, clientY: number) => void) {
+/** Press on a page and drag: `erase` runs for the pointer's latest position, at most once per frame. */
+export function dragErase(container: HTMLElement, erase: (clientX: number, clientY: number, first: boolean) => void) {
   const listeners = new AbortController();
   container.addEventListener("pointerdown", down => {
     if (!down.isPrimary || down.button !== 0 || !(down.target instanceof Element) || !down.target.closest(".page")) return;
     down.preventDefault();
-    erase(down.clientX, down.clientY);
-    const move = (event: PointerEvent) => erase(event.clientX, event.clientY);
+    erase(down.clientX, down.clientY, true);
+    let latest: PointerEvent | null = null;
+    let frame = 0;
+    const flush = () => {
+      frame = 0;
+      if (latest) erase(latest.clientX, latest.clientY, false);
+      latest = null;
+    };
+    const move = (event: PointerEvent) => {
+      latest = event;
+      if (!frame) frame = requestAnimationFrame(flush);
+    };
     const stop = () => {
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", stop, true);
       window.removeEventListener("pointercancel", stop, true);
+      if (frame) cancelAnimationFrame(frame);
     };
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerup", stop, true);

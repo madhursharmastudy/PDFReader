@@ -219,6 +219,24 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [tool, setTool] = useState<Tool>("select");
   // Area (fill a rectangle with a highlight color) and Eraser work on the page while Select is the pdf.js mode.
   const [extra, setExtra] = useState<"area" | "eraser" | null>(null);
+  // The tool's option bar opens when a tool is picked, and closes after a color is chosen or when it sits unused.
+  const [pillOpen, setPillOpen] = useState(true);
+  const [pillTick, setPillTick] = useState(0);
+  const pillHover = useRef(false);
+  useEffect(() => { setPillOpen(true); }, [tool, extra]);
+  useEffect(() => {
+    if (!pillOpen) return;
+    const timer = window.setTimeout(() => {
+      if (pillHover.current) setPillTick((n) => n + 1);
+      else setPillOpen(false);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [pillOpen, pillTick, tool, extra]);
+  const pillProps = {
+    onPointerEnter: () => { pillHover.current = true; },
+    onPointerLeave: () => { pillHover.current = false; setPillTick((n) => n + 1); },
+    onPointerDown: () => setPillTick((n) => n + 1),
+  };
   const [highlightLabels, setHighlightLabels] = useState<HighlightLabels>(readHighlightLabels);
   const highlightPalette = useMemo(() => labelledHighlights(highlightLabels), [highlightLabels]);
   const [drawTool, setDrawTool] = useState<"Pen" | Shape>("Pen");
@@ -846,6 +864,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     // The palette sets the color for the next passage. pdf.js leaves the last highlight selected.
     if (tool === "highlight") markupRef.current?.clearEditorSelection();
     setColors((c) => ({ ...c, [tool]: hex }));
+    setPillOpen(false);
     const param = COLOR_PARAM[tool];
     if (param) busRef.current!.dispatch("switchannotationeditorparams", { source: null, type: param, value: hex });
   };
@@ -859,12 +878,24 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   toolRef.current = tool;
   const swatchLabel = (hex: string) => highlightLabels[hex.toLowerCase()] ?? "";
   const pickExtra = async (next: "area" | "eraser") => {
-    if (extra === next) { setExtra(null); return; }
+    if (extra === next) {
+      if (!pillOpen) setPillOpen(true);
+      else setExtra(null);
+      return;
+    }
     if (contentEditing) { flash("Exit edit mode first"); return; }
     if (tool !== "select") await chooseTool("select");
     setExtra(next);
   };
   useEffect(() => { if (tool !== "select" || contentEditing) setExtra(null); }, [tool, contentEditing]);
+  // The pointer shows the tool in use: eraser, marker, pen or crosshair.
+  useEffect(() => {
+    const surface = container;
+    if (!surface) return;
+    const cursor = contentEditing ? "" : extra ?? (tool === "select" ? "" : tool);
+    if (cursor) surface.dataset.cursor = cursor; else delete surface.dataset.cursor;
+    return () => { delete surface.dataset.cursor; };
+  }, [container, tool, extra, contentEditing]);
   useEffect(() => {
     if (!doc || !extra || tool !== "select" || contentEditing) return;
     const surface = containerRef.current!;
@@ -873,7 +904,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       ? dragArea(surface, viewerRef.current!, highlightColor, (page, rect) => {
         void markupRef.current!.addArea(page, rect, highlightColor).catch(() => flash("Couldn't fill that area"));
       })
-      : dragErase(surface, (x, y) => { markupRef.current?.eraseAt(x, y); });
+      : dragErase(surface, (x, y, first) => { markupRef.current?.eraseAt(x, y, first); });
     return () => { stop(); surface.classList.remove("extra-tool"); };
   }, [doc, extra, tool, contentEditing, highlightColor, flash]);
 
@@ -1540,7 +1571,10 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
                   className={!contentEditing && tool === t.id && !(t.id === "select" && extra) ? "on" : ""}
                   aria-label={t.label}
                   aria-pressed={!contentEditing && tool === t.id && !(t.id === "select" && extra)}
-                  onClick={() => chooseTool(t.id)}
+                  onClick={() => {
+                    if (t.id === tool && t.id !== "select" && !extra && !pillOpen) setPillOpen(true);
+                    else void chooseTool(t.id);
+                  }}
                   title={`${t.id === "highlight" ? "Automatically highlight selected text" : t.label} (${t.key})`}
                 >
                   <Icon name={t.icon} size={16} />
@@ -1670,15 +1704,15 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             </>
           )}
 
-          {doc && !contentEditing && extra && (
-            <div className="color-pill" role="toolbar" aria-label={extra === "area" ? "Area options" : "Eraser options"}>
+          {doc && !contentEditing && extra && pillOpen && (
+            <div className="color-pill" role="toolbar" aria-label={extra === "area" ? "Area options" : "Eraser options"} {...pillProps}>
               {extra === "area" ? (
                 <div className="color-options" role="radiogroup" aria-label="Fill color">
                   {highlightPalette.map((c) => (
                     <button key={c.hex} role="radio" aria-checked={highlightColor === c.hex} title={c.name}
                       className={(highlightColor === c.hex ? "on" : "") + (swatchLabel(c.hex) ? " labelled" : "")}
                       style={{ "--swatch": c.hex } as React.CSSProperties}
-                      onClick={() => setColors((prev) => ({ ...prev, highlight: c.hex }))}>{swatchLabel(c.hex)}</button>
+                      onClick={() => { setColors((prev) => ({ ...prev, highlight: c.hex })); setPillOpen(false); }}>{swatchLabel(c.hex)}</button>
                   ))}
                 </div>
               ) : <span className="extra-hint">Drag over a highlight, drawing or text box to remove it</span>}
@@ -1687,8 +1721,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             </div>
           )}
 
-          {doc && !contentEditing && PALETTE[tool] && (
-            <div className="color-pill" role="toolbar" aria-label="Annotation options">
+          {doc && !contentEditing && PALETTE[tool] && pillOpen && (
+            <div className="color-pill" role="toolbar" aria-label="Annotation options" {...pillProps}>
               {tool === "ink" && (
                 <select className="draw-tool" aria-label="Drawing tool" value={drawTool}
                   onChange={e => setDrawTool(e.target.value as typeof drawTool)}>

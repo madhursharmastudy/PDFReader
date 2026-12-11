@@ -338,8 +338,8 @@ export class MarkupController {
   }
 
   /** Removes the highlight, drawing, shape or text box under a point. Returns whether one was removed. */
-  eraseAt(clientX: number, clientY: number): boolean {
-    this.sync();
+  eraseAt(clientX: number, clientY: number, fresh = false): boolean {
+    if (fresh) this.sync();
     const highlight = this.markAt(clientX, clientY);
     if (highlight) { this.remove(highlight.id); return true; }
     for (const editor of this.#liveEditors()) {
@@ -352,6 +352,8 @@ export class MarkupController {
       if (!surface || !view?.viewport) continue;
       const box = surface.getBoundingClientRect();
       if (clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) continue;
+      const bounds = editor.div?.getBoundingClientRect();
+      if (bounds && (clientX < bounds.left - 12 || clientX > bounds.right + 12 || clientY < bounds.top - 12 || clientY > bounds.bottom + 12)) continue;
       let hit = false;
       const paths = (this.#known.get(id)?.data.paths as { points?: ArrayLike<ArrayLike<number>> } | undefined)?.points;
       if (type === "ink" && paths && paths.length) {

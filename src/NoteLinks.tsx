@@ -6,6 +6,7 @@ interface Line { id: string; x1: number; y1: number; x2: number; y2: number; col
 /**
  * Dotted lines from each note card in the Notes list to the highlight it belongs to.
  * A line shows only while both ends are on screen, so scrolling hides and reveals it.
+ * Positions are worked out when something moves (scroll, resize, list change), not on every frame.
  */
 export function NoteLinks({ markupRef, stage, active }: {
   markupRef: { current: MarkupController | null };
@@ -17,9 +18,10 @@ export function NoteLinks({ markupRef, stage, active }: {
 
   useEffect(() => {
     if (!active || !stage) { last.current = ""; setLines([]); return; }
+    let queued = false;
     let frame = 0;
-    const tick = () => {
-      frame = requestAnimationFrame(tick);
+    const compute = () => {
+      queued = false;
       const markup = markupRef.current;
       const scroller = document.querySelector<HTMLElement>(".sidebar-scroll");
       const next: Line[] = [];
@@ -42,8 +44,25 @@ export function NoteLinks({ markupRef, stage, active }: {
       const key = JSON.stringify(next);
       if (key !== last.current) { last.current = key; setLines(next); }
     };
-    tick();
-    return () => cancelAnimationFrame(frame);
+    const schedule = () => { if (!queued) { queued = true; frame = requestAnimationFrame(compute); } };
+    const scroller = document.querySelector<HTMLElement>(".sidebar-scroll");
+    document.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    const sizes = new ResizeObserver(schedule);
+    sizes.observe(stage);
+    if (scroller) sizes.observe(scroller);
+    const changes = new MutationObserver(schedule);
+    if (scroller) changes.observe(scroller, { childList: true, subtree: true, characterData: true });
+    const timer = window.setInterval(schedule, 700);
+    schedule();
+    return () => {
+      document.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      sizes.disconnect();
+      changes.disconnect();
+      window.clearInterval(timer);
+      cancelAnimationFrame(frame);
+    };
   }, [active, stage, markupRef]);
 
   if (!active || !lines.length) return null;

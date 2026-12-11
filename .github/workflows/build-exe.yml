@@ -17,14 +17,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build exe (no publish)
-        run: npm run dist:win -- --publish never
+      - name: Build the app
+        run: npm run build
 
-      - name: Upload exe files
+      - name: Build installer only (no portable, no publish)
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: Folio-windows
-          path: |
-            release/*.exe
-            release/*.blockmap
+          name: Folio-Setup
+          path: release/Folio-Setup.exe
           if-no-files-found: error
