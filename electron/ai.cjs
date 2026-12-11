@@ -552,13 +552,18 @@ async function askClaude({ model, document, messages }, emit, signal) {
 const active = new Map();
 const MAX_CHARS = 1_500_000;
 
+const IMAGE_URL = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+const MAX_IMAGE_CHARS = 6_000_000;
+
 function validRequest(req) {
   return req && typeof req.id === "string" && req.id.length < 100 && ["chatgpt", "claude", "agy", "gemini", "openrouter", "custom"].includes(req.provider)
     && typeof req.model === "string" && req.model.length <= (req.provider === "agy" || req.provider === "gemini" || req.provider === "openrouter" || req.provider === "custom" ? 256 : 99)
     && typeof req.document?.name === "string" && typeof req.document.text === "string" && typeof req.document.truncated === "boolean" && typeof req.document.recognized === "boolean"
     && Array.isArray(req.messages) && req.messages.length > 0 && req.messages.length < 200
     && req.messages.every((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"
-      && (m.context === undefined || (m.role === "user" && typeof m.context?.text === "string" && Number.isSafeInteger(m.context.page) && m.context.page >= 1)))
+      && (m.context === undefined || (m.role === "user" && typeof m.context?.text === "string" && Number.isSafeInteger(m.context.page) && m.context.page >= 1))
+      && (m.images === undefined || (m.role === "user" && Array.isArray(m.images) && m.images.length <= 3
+        && m.images.every((src) => typeof src === "string" && src.length <= MAX_IMAGE_CHARS && IMAGE_URL.test(src)))))
     && req.document.name.length + req.document.text.length + req.messages.reduce((n, m) => n + m.content.length + (m.context?.text.length ?? 0), 0) < MAX_CHARS;
 }
 
@@ -638,10 +643,15 @@ function register(handle, send, { confirmLocal } = {}) {
     const controller = new AbortController();
     active.set(req.id, controller);
     const emit = (text) => send("folio:ai-event", { id: req.id, type: "delta", text });
-    const ask = { chatgpt: askChatGPT, claude: askClaude, agy: agy.ask, gemini: gemini.ask, openrouter: openRouter.ask, custom: customEndpoint.ask }[req.provider];
+    const providerAsk = { chatgpt: askChatGPT, claude: askClaude, agy: agy.ask, gemini: gemini.ask, openrouter: openRouter.ask, custom: customEndpoint.ask }[req.provider];
     const { name, text, truncated, recognized } = req.document;
-    const messages = req.messages.map(({ role, content, context }) => context
-      ? { role, content, context: { text: context.text, page: context.page } } : { role, content });
+    const messages = req.messages.map(({ role, content, context, images }) => ({
+      role, content, ...(context ? { context: { text: context.text, page: context.page } } : {}), ...(images?.length ? { images } : {}),
+    }));
+    // Only the API providers can take an image; the sign-in and command-line ones only read text.
+    const ask = messages.some((m) => m.images) && !["gemini", "openrouter", "custom"].includes(req.provider)
+      ? async () => { throw new Error("Screenshots work with Gemini (API key), OpenRouter and a custom endpoint. Choose one of those, or remove the screenshot."); }
+      : providerAsk;
     Promise.resolve(ask({ model: req.model, document: { name, text, truncated, recognized }, messages }, emit, controller.signal))
       .then(() => send("folio:ai-event", { id: req.id, type: "done" }))
       .catch((e) => send("folio:ai-event", controller.signal.aborted ? { id: req.id, type: "done" }

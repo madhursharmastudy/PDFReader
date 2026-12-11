@@ -3,8 +3,8 @@
 function providerError(name, status, detail = {}) {
   if (status === 401) return new Error(`${name} rejected this key. Check your API key in Settings.`);
   if (status === 403) return new Error(`${name} declined this request. Check your key permissions or choose another model.`);
-  if (status === 402) return new Error(`There are insufficient ${name} credits for this request. Check your balance or choose a less expensive model.`);
-  if (status === 429) return new Error(`${name} is rate limiting requests. Try again shortly.`);
+  if (status === 402) return Object.assign(new Error(`There are insufficient ${name} credits for this request. Check your balance or choose a less expensive model.`), { code: "rate_limit" });
+  if (status === 429) return Object.assign(new Error(`${name} is rate limiting requests. Try again shortly, or switch to another model.`), { code: "rate_limit" });
   if (status === 413 || /context.length|context.window|maximum context|too many tokens/i.test(String(detail.code) + " " + String(detail.message))) {
     return new Error("This question and its context exceed the model’s limit. Select a shorter passage or choose a larger-context model.");
   }
@@ -64,4 +64,11 @@ function serial() {
   };
 }
 
-module.exports = { providerError, readAnswer, secureStorageAvailable, serial };
+/** Chat Completions messages; a turn with screenshots carries them as image parts beside its text. */
+function toChatMessages(input) {
+  return input.map(({ role, content, images }) => images?.length
+    ? { role, content: [{ type: "text", text: content }, ...images.map(url => ({ type: "image_url", image_url: { url } }))] }
+    : { role, content });
+}
+
+module.exports = { providerError, readAnswer, secureStorageAvailable, serial, toChatMessages };

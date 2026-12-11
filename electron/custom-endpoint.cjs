@@ -8,7 +8,7 @@
 // guarded session).
 const fs = require("node:fs");
 const { chatRequest } = require("./ai-prompt.cjs");
-const { providerError, readAnswer, secureStorageAvailable, serial } = require("./chat-completions.cjs");
+const { providerError, readAnswer, secureStorageAvailable, serial, toChatMessages } = require("./chat-completions.cjs");
 
 const CONFIG_FILE = "custom-endpoint.json";
 const LEGACY_KEY_FILE = "custom-endpoint-key.bin";
@@ -144,7 +144,7 @@ function createCustomEndpoint({ fetch, resolve, confirmLocal, safeStorage, file,
       if (document.truncated && !passage) throw new Error("This document exceeds Folio’s whole-document limit. Select a passage and ask again.");
       const { instructions, input } = chatRequest(model, passage
         ? { ...document, text: `[Page ${passage.page}]\n${passage.text}`, truncated: true } : document, messages);
-      const body = JSON.stringify({ model, messages: [{ role: "system", content: instructions }, ...input], stream: true });
+      const body = JSON.stringify({ model, messages: [{ role: "system", content: instructions }, ...toChatMessages(input)], stream: true });
       const name = nameOf(endpoint.baseUrl), timer = AbortSignal.timeout(5 * 60_000);
       try {
         const response = await request(endpoint, "/chat/completions", { method: "POST", body, signal: AbortSignal.any([signal, timer]) });

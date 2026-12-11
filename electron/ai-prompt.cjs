@@ -17,8 +17,9 @@ function instructionsFor(document) {
 function chatRequest(model, document, messages) {
   const input = [
     { role: "user", content: JSON.stringify({ document }) },
-    ...messages.map(({ role, content, context }) => ({
+    ...messages.map(({ role, content, context, images }) => ({
       role, content: context ? JSON.stringify({ question: content, selectedPassage: context }) : content,
+      ...(images?.length ? { images } : {}),
     })),
   ];
   return { model, instructions: instructionsFor(document), input, store: false, stream: true };

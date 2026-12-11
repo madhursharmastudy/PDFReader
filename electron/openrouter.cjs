@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const { chatRequest } = require("./ai-prompt.cjs");
-const { providerError: sharedError, readAnswer, secureStorageAvailable, serial } = require("./chat-completions.cjs");
+const { providerError: sharedError, readAnswer, secureStorageAvailable, serial, toChatMessages } = require("./chat-completions.cjs");
 
 const API = "https://openrouter.ai/api/v1";
 const KEY_FILE = "openrouter-key.bin";
@@ -73,7 +73,7 @@ function createOpenRouter({ net, safeStorage, file, writeAtomic }) {
       const { instructions, input } = chatRequest(model, passage
         ? { ...document, text: `[Page ${passage.page}]\n${passage.text}`, truncated: true } : document, messages);
       // Small-context endpoints can otherwise silently drop the middle of the document.
-      const body = JSON.stringify({ model, messages: [{ role: "system", content: instructions }, ...input], stream: true,
+      const body = JSON.stringify({ model, messages: [{ role: "system", content: instructions }, ...toChatMessages(input)], stream: true,
         plugins: [{ id: "context-compression", enabled: false }] });
       const timer = AbortSignal.timeout(5 * 60_000);
       const response = await request("/chat/completions", await credential(), { method: "POST", body, signal: AbortSignal.any([signal, timer]) });

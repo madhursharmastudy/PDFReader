@@ -5,7 +5,7 @@ import { copyText } from "./clipboard";
 import type { PDFDocumentProxy } from "./pdf";
 import { getAiHistory, saveAiHistory } from "./recent";
 import { ocrSession } from "./lib/ocr";
-import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
+import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, favoritesKey, parseFavorites, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
 import { Modal } from "./Dialogs";
 import { readSetting } from "./preferences";
 
@@ -124,6 +124,8 @@ function NewConversationDialog({ onCancel, onConfirm }: { onCancel: () => void; 
 
 interface Props {
   pdf: PDFDocumentProxy;
+  /** Lets the person drag a box on the page; the picture (or null) comes back. */
+  onCapture: (done: (image: string | null) => void) => void;
   docId: string;
   /** Save the conversation with the document (off for password-protected documents). */
   persist: boolean;
@@ -135,7 +137,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function AiPanel({ pdf, docId, persist, docName, context, onClearContext, onGoToPage, onSettings, onClose }: Props) {
+export function AiPanel({ pdf, docId, persist, docName, context, onClearContext, onGoToPage, onSettings, onCapture, onClose }: Props) {
   const ai = window.folioDesktop?.ai;
   const [status, setStatus] = useState<AiStatus | null>(null);
   const provider = useSyncExternalStore(subscribeAiPreferences, savedProvider);
@@ -149,6 +151,11 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
   const model = askProvider === "chatgpt" && models.length && !models.some(m => m.id === savedModel) ? models[0].id
     : askProvider === "agy" && savedModel && !agyModels.some(m => m.id === savedModel) ? "" : savedModel;
   const [messages, setMessages] = useState<Message[]>(() => conversations.get(docId)?.messages ?? []);
+  const [shot, setShot] = useState<string | null>(null);
+  const canShoot = askProvider === "gemini" || askProvider === "openrouter" || askProvider === "custom";
+  const favoritesRaw = useSyncExternalStore(subscribeAiPreferences, () => readSetting(favoritesKey(askProvider)) ?? "");
+  const favorites = useMemo(() => parseFavorites(favoritesRaw), [favoritesRaw]);
+  const [retry, setRetry] = useState<{ turn: Message; model: string } | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -268,9 +275,11 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
     setMessages(list => list.slice(0, -1));
   };
 
-  const send = useCallback(async (question: string) => {
+  const send = useCallback(async (question: string, redo?: Message) => {
     if (!ai || !question.trim() || busyRef.current || !ready) return;
-    const turn: Message = { role: "user", content: question.trim(), ...(context ? { context } : {}) };
+    const sentContext = redo ? redo.context : context;
+    const sentImages = redo ? redo.images : shot ? [shot] : undefined;
+    const turn: Message = { role: "user", content: question.trim(), ...(sentContext ? { context: sentContext } : {}), ...(sentImages?.length ? { images: sentImages } : {}) };
     const history = [...messages.filter((m) => !m.error && m.content), turn];
     const id = crypto.randomUUID();
     preparing.current = id;
@@ -278,16 +287,17 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
     setBusy(id);
     setMessages([...messages, turn, { role: "assistant", content: "" }]);
     setInput("");
-    onClearContext();
+    if (!redo) { onClearContext(); setShot(null); }
     try {
       const session = ocrSession(pdf);
-      const doc = (askProvider === "gemini" || askProvider === "openrouter" || askProvider === "custom") && context
-        ? { text: "", truncated: true, recognized: !!session && (session.embedded.has(context.page) || !!session.pages.get(context.page)?.length) }
+      const doc = (askProvider === "gemini" || askProvider === "openrouter" || askProvider === "custom") && sentContext
+        ? { text: "", truncated: true, recognized: !!session && (session.embedded.has(sentContext.page) || !!session.pages.get(sentContext.page)?.length) }
         : await documentText(pdf);
       if (preparing.current !== id) return;
       preparing.current = null;
       await ai.ask({ id, provider: askProvider, model, document: { name: docName, ...doc },
-        messages: history.map(({ role, content, context }) => ({ role, content, ...(context ? { context } : {}) })) });
+        messages: history.map(({ role, content, context, images }, index) => ({ role, content, ...(context ? { context } : {}),
+          ...(index === history.length - 1 && images?.length ? { images } : {}) })) });
     } catch {
       if (busyRef.current !== id) return;
       preparing.current = null;
@@ -299,7 +309,33 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
         return next;
       });
     }
-  }, [ai, pdf, context, messages, askProvider, model, docName, onClearContext, ready]);
+  }, [ai, pdf, context, shot, messages, askProvider, model, docName, onClearContext, ready]);
+
+  // When an answer stops because a model's limit ran out, this moves to the next model on the quick list and asks again.
+  const nextModel = useMemo(() => {
+    const others = favorites.filter((id) => id !== model);
+    const at = favorites.indexOf(model);
+    return at >= 0 ? favorites[at + 1] ?? others[0] : others[0];
+  }, [favorites, model]);
+  const tryNextModel = () => {
+    const last = messages[messages.length - 2];
+    if (!nextModel || last?.role !== "user") return;
+    setMessages(messages.slice(0, -2));
+    setRetry({ turn: last, model: nextModel });
+    saveAiPreference(modelKey, nextModel);
+  };
+  useEffect(() => {
+    if (!retry || model !== retry.model || busyRef.current || !ready) return;
+    const { turn } = retry;
+    setRetry(null);
+    void send(turn.content, turn);
+  }, [retry, model, ready, send]);
+  const toggleFavorite = () => {
+    if (!model) return;
+    saveAiPreference(favoritesKey(askProvider), JSON.stringify(favorites.includes(model) ? favorites.filter((id) => id !== model) : [...favorites, model].slice(-12)));
+  };
+  const takeShot = () => onCapture((image) => { if (image) setShot(image); inputRef.current?.focus(); });
+  const submit = () => { void send(input.trim() || (shot ? "Explain this screenshot." : "")); };
 
   const signIn = async () => {
     if (!ai) return;
@@ -425,6 +461,7 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
                 {m.role === "user" ? (
                   <>
                     {m.context && <blockquote>p. {m.context.page}: {m.context.text.length > 220 ? m.context.text.slice(0, 220) + "…" : m.context.text}</blockquote>}
+                    {m.images?.map((src, k) => <img key={k} className="msg-shot" src={src} alt="Screenshot you sent" />)}
                     <p>{m.content}</p>
                   </>
                 ) : m.error ? (
@@ -435,6 +472,11 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
                     )}
                     {m.error.code === "signed_out" && provider === "chatgpt" && (
                       <button className="btn primary" onClick={signIn}>Continue with ChatGPT</button>
+                    )}
+                    {i === messages.length - 1 && !busy && canShoot && (m.error.code === "rate_limit" || /rate.?limit|quota|exhaust|insufficient|credits/i.test(m.error.message)) && (
+                      nextModel
+                        ? <button className="btn primary" onClick={tryNextModel} title={nextModel}>Try next model</button>
+                        : <p className="fine">Tip: tap ☆ beside the model name below to keep backup models here, then switch when a limit runs out.</p>
                     )}
                   </div>
                 ) : m.content ? (
@@ -463,11 +505,17 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
             </button>
           </div>
         )}
+        {shot && (
+          <div className="shot-chip">
+            <img src={shot} alt="Screenshot to send" />
+            <button type="button" onClick={() => setShot(null)} aria-label="Remove screenshot" title="Remove screenshot"><Icon name="close" size={12} /></button>
+          </div>
+        )}
         <form
           className="composer"
           onSubmit={(e) => {
             e.preventDefault();
-            void send(input);
+            submit();
           }}
         >
           <textarea
@@ -475,28 +523,42 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
             value={input}
             rows={2}
             disabled={!ready}
-            placeholder={placeholder}
+            placeholder={shot ? "Ask about the screenshot…" : placeholder}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                void send(input);
+                submit();
               }
             }}
           />
+          {canShoot && !busy && (
+            <button type="button" className="shot-btn" onClick={takeShot} disabled={!ready} title="Capture part of the page and send it as a picture" aria-label="Screenshot">
+              <Icon name="camera" size={16} />
+            </button>
+          )}
           {busy ? (
             <button type="button" className="send-btn" onClick={stop} title="Stop" aria-label="Stop">
               <Icon name="stop" size={15} />
             </button>
           ) : (
-            <button type="submit" className="send-btn" disabled={!ready || !input.trim()} title="Send (Enter)" aria-label="Send">
+            <button type="submit" className="send-btn" disabled={!ready || (!input.trim() && !shot)} title="Send (Enter)" aria-label="Send">
               <Icon name="send" size={16} />
             </button>
           )}
         </form>
         {ready && (
           <div className="ai-meta">
-            {askProvider === "gemini" || askProvider === "openrouter" || askProvider === "custom" ? <button className="link small router-model-link" title={model} onClick={onSettings}>{model}</button> :
+            {canShoot ? (
+              <>
+                <select className="model-pick" value={model} onChange={(e) => saveAiPreference(modelKey, e.target.value)} aria-label="Model" title={model}>
+                  {[model, ...favorites.filter((id) => id !== model)].map((id) => <option key={id} value={id}>{id}</option>)}
+                </select>
+                <button type="button" className="model-star" aria-pressed={favorites.includes(model)} onClick={toggleFavorite}
+                  title={favorites.includes(model) ? "Remove from the quick list" : "Add to the quick list (for switching when a limit runs out)"}>{favorites.includes(model) ? "★" : "☆"}</button>
+                <button type="button" className="link small" onClick={onSettings} title="Choose another model in Settings">More…</button>
+              </>
+            ) :
             <select value={model} onChange={(e) => saveAiPreference(modelKey, e.target.value)} aria-label="Model">
               {(askProvider === "chatgpt" ? models : askProvider === "agy" ? agyModels : CLAUDE_MODELS).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>}

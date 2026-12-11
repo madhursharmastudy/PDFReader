@@ -30,6 +30,15 @@ export function saveAiPreference(name: string, value: string) {
   window.dispatchEvent(new Event(AI_PREFERENCES));
 }
 
+/** Models the person keeps for quick switching, per provider (for when one runs out of its limit). */
+export function parseFavorites(raw: string | null | undefined): string[] {
+  try {
+    const value = JSON.parse(raw ?? "[]");
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && !!id).slice(0, 12) : [];
+  } catch { return []; }
+}
+export const favoritesKey = (provider: string) => `folio:ai-favorites:${provider}`;
+
 export const USAGE_URL = "https://chatgpt.com/settings/usage";
 export const CLAUDE_CODE_URL = "https://claude.com/claude-code";
 export const AGY_URL = "https://antigravity.google/docs/getting-started";

@@ -1179,3 +1179,22 @@
 .viewer-container[data-cursor="highlight"] .textLayer > *,
 .viewer-container[data-cursor="ink"] .page,
 .viewer-container[data-cursor="ink"] .annotationEditorLayer { cursor: var(--tool-cursor) !important; }
+
+/* Ask AI: screenshots and the quick model list */
+.shot-chip { position: relative; display: inline-flex; align-self: flex-start; margin: 0 0 6px; }
+.shot-chip img { max-height: 72px; max-width: 160px; border-radius: 8px; border: 1px solid var(--line, rgba(0,0,0,.15)); object-fit: cover; }
+.shot-chip button {
+  position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%;
+  border: 1px solid var(--line, rgba(0,0,0,.2)); background: var(--surface, #fff); color: inherit;
+  display: grid; place-items: center; cursor: pointer; padding: 0;
+}
+.shot-btn {
+  align-self: flex-end; width: 34px; height: 34px; border-radius: 10px; border: 0; background: transparent;
+  color: inherit; display: grid; place-items: center; cursor: pointer; opacity: .75;
+}
+.shot-btn:hover:not(:disabled) { opacity: 1; background: rgba(127, 127, 127, .14); }
+.shot-btn:disabled { opacity: .35; cursor: default; }
+.msg-shot { display: block; max-width: 100%; max-height: 160px; margin: 0 0 6px; border-radius: 8px; }
+.ai-meta .model-pick { max-width: 55%; text-overflow: ellipsis; }
+.ai-meta .model-star { border: 0; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px; color: inherit; }
+.ai-meta .model-star[aria-pressed="true"] { color: #e8a317; }

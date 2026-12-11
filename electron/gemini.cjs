@@ -24,7 +24,7 @@ function geminiError(status, detail = {}) {
   }
   if (status === 403) return new Error(`${NAME} declined this request. Check your API key permissions or choose another model.`);
   if (status === 429 || /\bRESOURCE_EXHAUSTED\b/i.test(text)) {
-    return new Error(`${NAME} rate limit or quota exceeded. Check your plan or try again shortly.`);
+    return Object.assign(new Error(`${NAME} rate limit or quota exceeded. Check your plan, try again shortly, or switch to another model.`), { code: "rate_limit" });
   }
   if (status === 413 || /token count exceeds|exceeds the maximum number of tokens|input token count|context.length|context.window|maximum context|too many tokens/i.test(text)) {
     return new Error("This question and its context exceed the model’s limit. Select a shorter passage or choose a larger-context model.");
@@ -43,9 +43,14 @@ function buildContents(input) {
   const contents = [];
   for (const item of input) {
     const role = item.role === "assistant" ? "model" : "user";
+    const parts = [{ text: item.content }];
+    for (const url of item.images ?? []) {
+      const match = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(url);
+      if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+    }
     const last = contents.at(-1);
-    if (last && last.role === role) last.parts.push({ text: item.content });
-    else contents.push({ role, parts: [{ text: item.content }] });
+    if (last && last.role === role) last.parts.push(...parts);
+    else contents.push({ role, parts });
   }
   return contents;
 }

@@ -65,6 +65,8 @@ interface AiMessage {
   role: "user" | "assistant";
   content: string;
   context?: { text: string; page: number };
+  /** Screenshots of the page (JPEG data URLs) sent with this question. */
+  images?: string[];
 }
 
 interface AiEvent {

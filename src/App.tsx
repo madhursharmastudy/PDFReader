@@ -58,7 +58,7 @@ import { OcrSession, copyWithText, savedMessage } from "./lib/ocr";
 import { restoreForOpen } from "./lib/ocr/session/restore";
 import { finishTextOnClickAway } from "./textEditing";
 import { drawShapes, type Shape } from "./shapes";
-import { dragArea, dragErase } from "./areaTools";
+import { captureRegion, dragArea, dragErase } from "./areaTools";
 import { enableWheelPaging } from "./wheelPaging";
 import { LinkHistory, type HistoryState } from "./linkHistory";
 
@@ -877,6 +877,35 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const toolRef = useRef(tool);
   toolRef.current = tool;
   const swatchLabel = (hex: string) => highlightLabels[hex.toLowerCase()] ?? "";
+  // Ask AI's screenshot button: drag a box on the page, and the picture goes back to the panel.
+  const captureCancel = useRef<(() => void) | null>(null);
+  const startCapture = useCallback(async (done: (image: string | null) => void) => {
+    captureCancel.current?.();
+    const surface = containerRef.current, viewer = viewerRef.current;
+    if (!surface || !viewer) { done(null); return; }
+    setExtra(null);
+    if (toolRef.current !== "select") await chooseTool("select");
+    let finished = false;
+    let stop = () => {};
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); finish(null); } };
+    const finish = (image: string | null) => {
+      if (finished) return;
+      finished = true;
+      stop();
+      window.removeEventListener("keydown", onKey, true);
+      surface.classList.remove("extra-tool");
+      delete surface.dataset.cursor;
+      captureCancel.current = null;
+      done(image);
+    };
+    surface.classList.add("extra-tool");
+    surface.dataset.cursor = "area";
+    flash("Drag a box on the page to capture it. Esc cancels.");
+    stop = captureRegion(surface, viewer, finish);
+    window.addEventListener("keydown", onKey, true);
+    captureCancel.current = () => finish(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flash]);
   const pickExtra = async (next: "area" | "eraser") => {
     if (extra === next) {
       if (!pillOpen) setPillOpen(true);
@@ -1547,9 +1576,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     >
       <header className="topbar" ref={headerRef}>
         <div className="topbar-left">
-          <button className="brand" onClick={doc ? () => tabs.library() : undefined} title={doc ? "Back to library" : "Folio"}>
+          <button className="brand" onClick={doc ? () => tabs.library() : undefined} title={doc ? "Back to library" : "Madpdf"}>
             <span className="brand-mark" />
-            <span className="brand-name">Folio</span>
+            <span className="brand-name">Madpdf</span>
           </button>
           {doc && (
             <>
@@ -1888,6 +1917,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             onClearContext={() => setAiContext(null)}
             onGoToPage={goTo}
             onSettings={() => setDialog("ai-settings")}
+            onCapture={(done) => { void startCapture(done); }}
             onClose={() => setAiOpen(false)}
           />
         )}
