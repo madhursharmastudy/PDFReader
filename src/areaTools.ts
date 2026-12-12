@@ -90,24 +90,24 @@ export function dragErase(container: HTMLElement, erase: (clientX: number, clien
  * Drag a box on a page to take a picture of that part, as a JPEG data URL (or null if the page isn't drawn).
  * Returns a function that stops waiting for a drag.
  */
-export function captureRegion(container: HTMLElement, viewer: PDFViewer, onDone: (image: string | null) => void) {
+export function captureRegion(container: HTMLElement, viewer: PDFViewer, onDone: (image: string | null, problem?: string) => void) {
   let stop = () => {};
   stop = dragArea(container, viewer, "#3b82f6", (pageIndex, rect) => {
     stop();
     const view = viewer.getPageView(pageIndex);
-    const canvas = view?.div?.querySelector("canvas");
-    if (!view?.viewport || !canvas) { onDone(null); return; }
+    const canvas = (view?.div?.querySelector(".canvasWrapper canvas") ?? view?.div?.querySelector("canvas")) as HTMLCanvasElement | null | undefined;
+    if (!view?.viewport || !canvas) { onDone(null, "The page picture isn't ready. Scroll that page into view and try again."); return; }
     const [x1, y1, x2, y2] = view.viewport.convertToViewportRectangle(rect) as number[];
     const sx = canvas.width / view.viewport.width, sy = canvas.height / view.viewport.height;
     const left = Math.max(0, Math.min(x1, x2) * sx), top = Math.max(0, Math.min(y1, y2) * sy);
     const width = Math.min(canvas.width - left, Math.abs(x2 - x1) * sx), height = Math.min(canvas.height - top, Math.abs(y2 - y1) * sy);
-    if (width < 4 || height < 4) { onDone(null); return; }
+    if (width < 4 || height < 4) { onDone(null, "That box is too small. Drag a bigger one."); return; }
     const scale = Math.min(1, 1600 / Math.max(width, height));
     const out = document.createElement("canvas");
     out.width = Math.max(1, Math.round(width * scale));
     out.height = Math.max(1, Math.round(height * scale));
     const context = out.getContext("2d");
-    if (!context) { onDone(null); return; }
+    if (!context) { onDone(null, "Couldn't make the picture."); return; }
     context.fillStyle = "#fff";
     context.fillRect(0, 0, out.width, out.height);
     context.drawImage(canvas, left, top, width, height, 0, 0, out.width, out.height);

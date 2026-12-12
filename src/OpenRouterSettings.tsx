@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { saveAiPreference } from "./ai";
+import { favoritesKey, parseFavorites, saveAiPreference } from "./ai";
 import { readSetting } from "./preferences";
 
 const ROUTER_ID = /^[a-z\d_~@.-]+\/[a-z\d_:./~@-]+$/i;
@@ -20,6 +20,14 @@ export function ModelPicker({ storageKey, load, validId, idExample }: PickerProp
   const [models, setModels] = useState<OpenRouterModel[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const provider = storageKey.split(":").pop() ?? "";
+  const [added, setAdded] = useState(() => parseFavorites(readSetting(favoritesKey(provider))));
+  const [toast, setToast] = useState("");
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
   useEffect(() => {
     if (!editing) return;
     let current = true;
@@ -34,14 +42,33 @@ export function ModelPicker({ storageKey, load, validId, idExample }: PickerProp
     return () => { current = false; };
   }, [load, editing]);
   const select = (id: string) => {
+    const known = added.includes(id);
+    if (!known) {
+      const next = [...added, id].slice(-12);
+      saveAiPreference(favoritesKey(provider), JSON.stringify(next));
+      setAdded(next);
+    }
     saveAiPreference(storageKey, id);
     setModel(id); setEditing(false); setQuery("");
+    setToast(known ? "Already added" : "Model added");
+  };
+  const removeAdded = (id: string) => {
+    const next = added.filter((item) => item !== id);
+    saveAiPreference(favoritesKey(provider), JSON.stringify(next));
+    setAdded(next);
   };
   const typed = query.trim();
   const matches = models.filter(m => (m.name + " " + m.id).toLowerCase().includes(typed.toLowerCase()));
   const custom = validId(typed) && !models.some(m => m.id === typed);
-  if (!editing) return <div className="settings-row"><div className="settings-label"><span>Model</span><small>{model}</small></div>
-    <button className="btn ghost" onClick={() => setEditing(true)}>Change model</button></div>;
+  if (!editing) return <div className="model-added">
+    <div className="settings-row"><div className="settings-label"><span>Model</span><small>In use: {model}</small></div>
+      <button className="btn ghost" onClick={() => setEditing(true)}>Add model</button></div>
+    {toast && <p role="status" className="model-toast">{toast}</p>}
+    {added.length > 0 && <div className="model-chips" aria-label="Added models">
+      {added.map((id) => <span key={id} className="model-chip">{id}
+        <button type="button" aria-label={`Remove ${id}`} title="Remove from the list" onClick={() => removeAdded(id)}>×</button></span>)}
+    </div>}
+  </div>;
   return <div className="router-model-picker">
     <label htmlFor="router-model">Model</label>
     <input id="router-model" type="search" placeholder="Search models or enter an ID" maxLength={256} value={query}

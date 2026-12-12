@@ -59,6 +59,7 @@ import { restoreForOpen } from "./lib/ocr/session/restore";
 import { finishTextOnClickAway } from "./textEditing";
 import { drawShapes, type Shape } from "./shapes";
 import { captureRegion, dragArea, dragErase } from "./areaTools";
+const brandIcon = new URL("./madpdf-icon.png", import.meta.url).href;
 import { enableWheelPaging } from "./wheelPaging";
 import { LinkHistory, type HistoryState } from "./linkHistory";
 
@@ -220,6 +221,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   // Area (fill a rectangle with a highlight color) and Eraser work on the page while Select is the pdf.js mode.
   const [extra, setExtra] = useState<"area" | "eraser" | null>(null);
   // The tool's option bar opens when a tool is picked, and closes after a color is chosen or when it sits unused.
+  // The linked note being connected: clicks on highlights and drawings connect or disconnect them.
+  const [connecting, setConnecting] = useState<string | null>(null);
   const [pillOpen, setPillOpen] = useState(true);
   const [pillTick, setPillTick] = useState(0);
   const pillHover = useRef(false);
@@ -311,7 +314,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const signatureTargets = detection?.targets.length && detection.pdf === doc?.pdf && detection.page === page
     ? uncoveredTargets(detection.targets, stampRects(page - 1)) : [];
   const [dismissedSignaturePages, setDismissedSignaturePages] = useState<number[]>([]);
-  const [markup, setMarkup] = useState<MarkupState>({ marks: [], note: "", bookmarkedPages: null });
+  const [markup, setMarkup] = useState<MarkupState>({ marks: [], linkNotes: [], note: "", bookmarkedPages: null });
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("pages");
   const [noteBox, setNoteBox] = useState<{ markId: string; anchor: { x: number; top: number; bottom: number }; quote: string; initial: string } | null>(null);
   const [stageWidth, setStageWidth] = useState(800);
@@ -784,6 +787,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
 
   const chooseTool = async (next: Tool, editContent = false) => {
     setExtra(null);
+    setConnecting(null);
     if (!editContent) imageLoad.current++;
     if (contentRef.current && !(await contentRef.current.finish())) return false;
     const v = viewerRef.current!;
@@ -856,7 +860,11 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   useEffect(() => {
     if (!doc || tool !== "ink" || drawTool === "Pen") return;
     return drawShapes(containerRef.current!, viewerRef.current!, drawTool, colors.ink!, (page, data) => {
-      void markupRef.current!.addShape(page, drawTool, data).catch(() => flash("Couldn't add the shape"));
+      // A filled box is a see-through highlight over that rectangle, so it also gets a note and a line.
+      const added = drawTool === "Filled box"
+        ? markupRef.current!.addArea(page, data.rect as number[], colors.ink!)
+        : markupRef.current!.addShape(page, drawTool, data);
+      void added.catch(() => flash("Couldn't add the shape"));
     });
   }, [doc, tool, drawTool, colors.ink, scale, rotation, flash]);
 
@@ -901,11 +909,41 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     surface.classList.add("extra-tool");
     surface.dataset.cursor = "area";
     flash("Drag a box on the page to capture it. Esc cancels.");
-    stop = captureRegion(surface, viewer, finish);
+    stop = captureRegion(surface, viewer, (image, problem) => { if (!image) flash(problem ?? "Couldn't capture that area."); finish(image); });
     window.addEventListener("keydown", onKey, true);
     captureCancel.current = () => finish(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flash]);
+  const startConnecting = async (id: string | null) => {
+    if (id && contentEditing) { flash("Exit edit mode first"); return; }
+    if (id && toolRef.current !== "select") await chooseTool("select");
+    setExtra(null);
+    setConnecting(id);
+  };
+  useEffect(() => {
+    if (!connecting || !doc || !container) return;
+    container.classList.add("extra-tool");
+    container.dataset.cursor = "link";
+    const onClick = (event: MouseEvent) => {
+      if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest(".page")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const id = markupRef.current?.markIdAt(event.clientX, event.clientY);
+      if (!id) { flash("No highlight or drawing there. Click one to connect it."); return; }
+      flash(markupRef.current!.toggleLink(connecting, id) ? "Connected" : "Disconnected");
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setConnecting(null); } };
+    container.addEventListener("click", onClick, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      container.removeEventListener("click", onClick, true);
+      window.removeEventListener("keydown", onKey, true);
+      container.classList.remove("extra-tool");
+      delete container.dataset.cursor;
+    };
+  }, [connecting, doc, container, flash]);
+  useEffect(() => { if (connecting && (extra || tool !== "select" || contentEditing)) setConnecting(null); }, [connecting, extra, tool, contentEditing]);
+  useEffect(() => { setConnecting(null); }, [doc]);
   const pickExtra = async (next: "area" | "eraser") => {
     if (extra === next) {
       if (!pillOpen) setPillOpen(true);
@@ -971,6 +1009,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       const current = document.getSelection();
       if (current && !current.isCollapsed) return;
       if ((e.target as HTMLElement).closest("a, .annotationCommentButton, .folio-content-layer, .stampEditor")) return;
+      // Area, Eraser and screenshots use drags; their clicks must not open the highlight menu.
+      if (container.classList.contains("extra-tool")) return setHighlightMenu(null);
       const hit = markupRef.current?.markAt(e.clientX, e.clientY);
       if (!hit) return setHighlightMenu(null);
       const stage = container.parentElement!.getBoundingClientRect();
@@ -987,7 +1027,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       container.removeEventListener("scroll", onScroll);
     };
   }, [container]);
-  useEffect(() => setHighlightMenu(null), [doc, scale, tool]);
+  useEffect(() => setHighlightMenu(null), [doc, scale, tool, extra]);
 
   // Clicking an image offers "View larger" and, when it has a web address, "Open in browser".
   useEffect(() => {
@@ -1577,7 +1617,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       <header className="topbar" ref={headerRef}>
         <div className="topbar-left">
           <button className="brand" onClick={doc ? () => tabs.library() : undefined} title={doc ? "Back to library" : "Madpdf"}>
-            <span className="brand-mark" />
+            <img className="brand-mark" src={brandIcon} alt="" draggable={false} />
             <span className="brand-name">Madpdf</span>
           </button>
           {doc && (
@@ -1704,6 +1744,11 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
                 onRemove={(id) => markupRef.current!.remove(id)}
                 onDocNote={(note) => markupRef.current!.setDocNote(note)}
                 onAsk={(mark: Mark) => askAbout(mark.text, mark.page + 1)}
+                onAddLinkNote={() => { markupRef.current!.addLinkNote(highlightColor); }}
+                onLinkNoteText={(id, text) => markupRef.current!.setLinkNoteText(id, text)}
+                onRemoveLinkNote={(id) => { if (connecting === id) setConnecting(null); markupRef.current!.removeLinkNote(id); }}
+                connecting={connecting}
+                onConnect={(id) => { void startConnecting(id); }}
               />
             }
           />
@@ -1733,6 +1778,14 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             </>
           )}
 
+          {doc && !contentEditing && connecting && (
+            <div className="color-pill" role="toolbar" aria-label="Connect note">
+              <span className="extra-hint">Click highlights, areas or drawings to connect or disconnect them. Esc to finish.</span>
+              <span className="divider" />
+              <button className="pill-done" onClick={() => setConnecting(null)}>Done</button>
+            </div>
+          )}
+
           {doc && !contentEditing && extra && pillOpen && (
             <div className="color-pill" role="toolbar" aria-label={extra === "area" ? "Area options" : "Eraser options"} {...pillProps}>
               {extra === "area" ? (
@@ -1755,7 +1808,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
               {tool === "ink" && (
                 <select className="draw-tool" aria-label="Drawing tool" value={drawTool}
                   onChange={e => setDrawTool(e.target.value as typeof drawTool)}>
-                  {["Pen", "Rectangle", "Oval", "Arrow"].map(name => <option key={name}>{name}</option>)}
+                  {["Pen", "Line", "Rectangle", "Filled box", "Oval", "Arrow"].map(name => <option key={name}>{name}</option>)}
                 </select>
               )}
               {tool === "ink" && drawTool === "Pen" && (

@@ -1,15 +1,16 @@
 import { AnnotationEditorType } from "pdfjs-dist";
 import type { PDFViewer } from "./viewer";
 
-export type Shape = "Rectangle" | "Oval" | "Arrow";
+export type Shape = "Rectangle" | "Filled box" | "Oval" | "Arrow" | "Line";
 type Point = [number, number];
 
 function strokes(shape: Shape, start: Point, end: Point, scale: number): Point[][] {
   const [x, y] = start, [a, b] = end;
-  if (shape === "Rectangle") {
+  if (shape === "Rectangle" || shape === "Filled box") {
     // Individual straight segments keep pdf.js from smoothing the corners as freehand ink.
     return [[start, [a, y]], [[a, y], end], [end, [x, b]], [[x, b], start]];
   }
+  if (shape === "Line") return [[start, end]];
   if (shape === "Arrow") {
     const angle = Math.atan2(b - y, a - x);
     const length = Math.min(12 * scale, Math.hypot(a - x, b - y) / 3);
@@ -77,7 +78,7 @@ export function drawShapes(container: HTMLElement, viewer: PDFViewer, shape: Sha
       const end = localPoint(event);
       finish();
       const dx = Math.abs(start[0] - end[0]), dy = Math.abs(start[1] - end[1]);
-      if ((shape === "Arrow" ? Math.hypot(dx, dy) : Math.min(dx, dy)) < 2) return;
+      if ((shape === "Arrow" || shape === "Line" ? Math.hypot(dx, dy) : Math.min(dx, dy)) < 2) return;
       const paths = strokes(shape, start, end, viewport.scale).map(line =>
         line.map(([x, y]) => viewport.convertToPdfPoint(x, y) as Point));
       const xs = paths.flat().map(p => p[0]), ys = paths.flat().map(p => p[1]);

@@ -4,7 +4,7 @@
 import { AnnotationEditorParamsType, AnnotationEditorType } from "pdfjs-dist";
 import type { EventBus, PDFViewer } from "./viewer";
 import type { PDFDocumentProxy } from "./pdf";
-import { getNotes, saveNotes, type DocNotes, type StoredMark } from "./recent";
+import { getNotes, saveNotes, type DocNotes, type StoredMark, type LinkNote } from "./recent";
 
 export type Mark = StoredMark;
 
@@ -66,6 +66,7 @@ function distanceToSegment(x: number, y: number, a: number[], b: number[]) {
 
 export interface MarkupState {
   marks: Mark[];
+  linkNotes: LinkNote[];
   note: string;
   bookmarkedPages: number[] | null;
 }
@@ -79,6 +80,7 @@ export class MarkupController {
   #storageGeneration = 0;
   #persist = false;
   #note = "";
+  #linkNotes: LinkNote[] = [];
   #bookmarkedPages: number[] | null = null;
   /** Saved marks whose page hasn't rendered yet, keyed by page index. */
   #pending = new Map<number, Mark[]>();
@@ -128,7 +130,7 @@ export class MarkupController {
   }
 
   get state(): MarkupState {
-    return { marks: this.#sorted(), note: this.#note, bookmarkedPages: this.#bookmarkedPages };
+    return { marks: this.#sorted(), linkNotes: this.#linkNotes, note: this.#note, bookmarkedPages: this.#bookmarkedPages };
   }
 
   stampRects(pageIndex: number): number[][] {
@@ -172,6 +174,7 @@ export class MarkupController {
     if (record) this.#storageGeneration = Math.max(this.#storageGeneration, record.generation);
     this.#persist = persist;
     this.#note = reading?.note ?? saved?.note ?? "";
+    this.#linkNotes = (saved?.links ?? []).filter((n) => n && typeof n.id === "string" && Array.isArray(n.links));
     this.#bookmarkedPages = reading?.bookmarkedPages ?? saved?.bookmarkedPages ?? [];
     for (const mark of saved?.marks ?? []) {
       this.#known.set(mark.id, mark);
@@ -202,6 +205,7 @@ export class MarkupController {
     this.#pending.clear();
     this.#known.clear();
     this.#note = "";
+    this.#linkNotes = [];
     this.#bookmarkedPages = null;
     this.#emit();
   }
@@ -217,6 +221,7 @@ export class MarkupController {
     this.#pending.clear();
     this.#known.clear();
     this.#note = "";
+    this.#linkNotes = [];
     this.#bookmarkedPages = [];
     for (const editor of this.#liveEditors()) editor.remove();
     this.#emit();
@@ -337,11 +342,10 @@ export class MarkupController {
     this.sync();
   }
 
-  /** Removes the highlight, drawing, shape or text box under a point. Returns whether one was removed. */
-  eraseAt(clientX: number, clientY: number, fresh = false): boolean {
-    if (fresh) this.sync();
+  /** The id of the highlight, drawing, shape or text box under a point. */
+  #hit(clientX: number, clientY: number): string | null {
     const highlight = this.markAt(clientX, clientY);
-    if (highlight) { this.remove(highlight.id); return true; }
+    if (highlight) return highlight.id;
     for (const editor of this.#liveEditors()) {
       const id = editor.__folioMark;
       const type = editor.constructor._type;
@@ -373,9 +377,24 @@ export class MarkupController {
         const r = editor.div?.getBoundingClientRect();
         hit = !!r && clientX >= r.left - 4 && clientX <= r.right + 4 && clientY >= r.top - 4 && clientY <= r.bottom + 4;
       }
-      if (hit) { this.remove(id); return true; }
+      if (hit) return id;
     }
-    return false;
+    return null;
+  }
+
+  /** Removes the highlight, drawing, shape or text box under a point. Returns whether one was removed. */
+  eraseAt(clientX: number, clientY: number, fresh = false): boolean {
+    if (fresh) this.sync();
+    const id = this.#hit(clientX, clientY);
+    if (!id) return false;
+    this.remove(id);
+    return true;
+  }
+
+  /** The id of the highlight, drawing, shape or text box under a point, if any. */
+  markIdAt(clientX: number, clientY: number): string | null {
+    this.sync();
+    return this.#hit(clientX, clientY);
   }
 
   scheduleSync() {
@@ -434,7 +453,8 @@ export class MarkupController {
     const changed = live.size !== this.#known.size
       || [...live.values()].some((mark) => JSON.stringify(mark) !== JSON.stringify(this.#known.get(mark.id)));
     this.#known = live;
-    if (changed) {
+    const pruned = this.#pruneLinks();
+    if (changed || pruned) {
       this.#emit();
       this.#scheduleSave();
     }
@@ -464,7 +484,7 @@ export class MarkupController {
   flush() {
     window.clearTimeout(this.#saveTimer);
     if (!this.#persist || !this.#docId) return;
-    const notes: DocNotes = { id: this.#docId, note: this.#note, marks: [...this.#known.values()],
+    const notes: DocNotes = { id: this.#docId, note: this.#note, marks: [...this.#known.values()], links: this.#linkNotes,
       bookmarkedPages: this.#bookmarkedPages ?? [], updatedAt: Date.now() };
     return saveNotes(notes, this.#storageGeneration);
   }
@@ -554,9 +574,11 @@ export class MarkupController {
       const box = surface.getBoundingClientRect();
       if (clientY < box.top || clientY > box.bottom || clientX < box.left || clientX > box.right) continue;
       const quads = (this.#known.get(editor.__folioMark)?.data.quadPoints ?? editor.serialize(false)?.quadPoints) as ArrayLike<number> | undefined;
-      if (!quads) continue;
-      const q = Array.from(quads);
+      const q = Array.from(quads ?? []);
       const hits: { left: number; top: number; right: number; bottom: number }[] = [];
+      // A highlight drawn freehand has no text quads; its own box stands in so it can be clicked and erased.
+      const drawn = !quads ? editor.div?.getBoundingClientRect() : undefined;
+      if (drawn) hits.push({ left: drawn.left, right: drawn.right, top: drawn.top, bottom: drawn.bottom });
       for (let i = 0; i + 7 < q.length; i += 8) {
         const corners = [0, 2, 4, 6].map((k) => view.viewport!.convertToViewportPoint(q[i + k], q[i + k + 1]));
         const xs = corners.map((c) => box.left + c[0]);
@@ -626,16 +648,67 @@ export class MarkupController {
       else this.#pending.delete(page);
     }
     this.#known.delete(markId);
+    this.#pruneLinks();
     this.#emit();
     this.#scheduleSave();
+  }
+
+  /** Drops connections to marks that no longer exist. Returns whether anything changed. */
+  #pruneLinks(): boolean {
+    let changed = false;
+    this.#linkNotes = this.#linkNotes.map((note) => {
+      const links = note.links.filter((id) => this.#known.has(id));
+      if (links.length === note.links.length) return note;
+      changed = true;
+      return { ...note, links };
+    });
+    return changed;
+  }
+
+  addLinkNote(color: string): string {
+    const note: LinkNote = { id: newId(), text: "", color, links: [], createdAt: Date.now() };
+    this.#linkNotes = [...this.#linkNotes, note];
+    this.#emit();
+    this.#scheduleSave();
+    return note.id;
+  }
+
+  setLinkNoteText(id: string, text: string) {
+    this.#linkNotes = this.#linkNotes.map((note) => note.id === id ? { ...note, text } : note);
+    this.#emit();
+    this.#scheduleSave();
+  }
+
+  removeLinkNote(id: string) {
+    this.#linkNotes = this.#linkNotes.filter((note) => note.id !== id);
+    this.#emit();
+    this.#scheduleSave();
+  }
+
+  /** Connects a note to a mark, or disconnects it if already connected. Returns true when it is now connected. */
+  toggleLink(noteId: string, markId: string): boolean {
+    let connected = false;
+    this.#linkNotes = this.#linkNotes.map((note) => {
+      if (note.id !== noteId) return note;
+      connected = !note.links.includes(markId);
+      return { ...note, links: connected ? [...note.links, markId] : note.links.filter((id) => id !== markId) };
+    });
+    this.#emit();
+    this.#scheduleSave();
+    return connected;
   }
 
   /** Screen position of a highlight's first line (left edge, middle), for lines drawn from the Notes list. */
   markAnchor(markId: string): { x: number; y: number } | null {
     const mark = this.#known.get(markId);
-    if (!mark || mark.type !== "highlight") return null;
-    const quads = (mark.data.quadPoints ?? this.#editorFor(markId)?.serialize(false)?.quadPoints) as ArrayLike<number> | undefined;
-    if (!quads || quads.length < 8) return null;
+    if (!mark) return null;
+    const quads = (mark.type === "highlight"
+      ? mark.data.quadPoints ?? this.#editorFor(markId)?.serialize(false)?.quadPoints : undefined) as ArrayLike<number> | undefined;
+    if (!quads || quads.length < 8) {
+      // Drawings, text boxes and freehand highlights: the left edge of their box.
+      const box = this.#editorFor(markId)?.div?.getBoundingClientRect();
+      return box && box.width + box.height > 0 ? { x: box.left, y: (box.top + box.bottom) / 2 } : null;
+    }
     let view: { div?: HTMLElement; viewport?: { convertToViewportPoint(x: number, y: number): number[] } } | undefined;
     try { view = this.#viewer.getPageView(mark.page) as unknown as typeof view; } catch { return null; }
     const surface = view?.div?.querySelector(".canvasWrapper") ?? view?.div;

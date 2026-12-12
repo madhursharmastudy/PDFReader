@@ -219,10 +219,21 @@ export interface StoredMark {
   data: Record<string, unknown>;
 }
 
+/** A note that isn't tied to one highlight: it can be connected to any number of highlights, areas and drawings. */
+export interface LinkNote {
+  id: string;
+  text: string;
+  color: string;
+  /** Ids of the marks it is connected to. */
+  links: string[];
+  createdAt: number;
+}
+
 export interface DocNotes {
   id: string;
   note: string;
   marks: StoredMark[];
+  links?: LinkNote[]; // Absent in older records.
   bookmarkedPages?: number[]; // One-based, absent in older records.
   updatedAt: number;
 }
@@ -287,7 +298,7 @@ export function getNotes(id: string) {
 }
 
 export function saveNotes(notes: DocNotes, generation: number) {
-  const keep = notes.note.trim() || notes.marks.length || notes.bookmarkedPages?.length;
+  const keep = notes.note.trim() || notes.marks.length || notes.bookmarkedPages?.length || notes.links?.length;
   return saveStored(NOTES, notes.id, keep ? notes : undefined, generation);
 }
 

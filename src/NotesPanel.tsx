@@ -3,6 +3,7 @@ import { Icon } from "./icons";
 import { keys } from "./platform";
 import { MoreMenu } from "./MoreMenu";
 import type { Mark, MarkupState } from "./markup";
+import type { LinkNote } from "./recent";
 import { colorName, HIGHLIGHTS, type HighlightLabels } from "./highlightLabels";
 
 interface Props {
@@ -15,6 +16,12 @@ interface Props {
   onRemove: (id: string) => void;
   onDocNote: (note: string) => void;
   onAsk: (mark: Mark) => void;
+  onAddLinkNote: () => void;
+  onLinkNoteText: (id: string, text: string) => void;
+  onRemoveLinkNote: (id: string) => void;
+  /** The note being connected right now (clicking highlights and drawings on the page connects them), or null. */
+  connecting: string | null;
+  onConnect: (id: string | null) => void;
 }
 
 /** Commits text after the reader pauses typing (and on blur), so every keystroke isn't a save. */
@@ -52,10 +59,11 @@ const autoGrow = (e: React.FormEvent<HTMLTextAreaElement>) => fit(e.currentTarge
 function GrowingTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => fit(ref.current), [props.value]);
-  return <textarea ref={ref} {...props} onInput={autoGrow} />;
+  // pdf.js listens on the window and deletes the selected highlight on Backspace/Delete, even from a text box.
+  return <textarea ref={ref} {...props} onInput={autoGrow} onKeyDown={(e) => { e.stopPropagation(); props.onKeyDown?.(e); }} />;
 }
 
-export function NotesPanel({ state, labels, onExport, persisted, onReveal, onNote, onRemove, onDocNote, onAsk }: Props) {
+export function NotesPanel({ state, labels, onExport, persisted, onReveal, onNote, onRemove, onDocNote, onAsk, onAddLinkNote, onLinkNoteText, onRemoveLinkNote, connecting, onConnect }: Props) {
   const docNote = useDebouncedField(state.note, onDocNote);
   const allHighlights = state.marks.filter((m) => m.type === "highlight" || (m.type === "freetext" && m.text));
   const other = state.marks.length - allHighlights.length;
@@ -83,6 +91,20 @@ export function NotesPanel({ state, labels, onExport, persisted, onReveal, onNot
         rows={3}
         {...docNote}
       />
+
+      <div className="link-notes">
+        <button className="btn ghost small" onClick={onAddLinkNote} title="A note you can connect to any highlights, areas or drawings">
+          <Icon name="plus" size={13} /> Linked note
+        </button>
+        {state.linkNotes.length > 0 && (
+          <ul className="mark-list">
+            {state.linkNotes.map((note) => (
+              <LinkNoteCard key={note.id} note={note} connecting={connecting === note.id}
+                onText={onLinkNoteText} onRemove={onRemoveLinkNote} onConnect={onConnect} />
+            ))}
+          </ul>
+        )}
+      </div>
 
       {usedColors.length > 1 && (
         <div className="label-filter" role="toolbar" aria-label="Filter highlights by meaning">
@@ -143,7 +165,38 @@ function MarkCard({ mark, labels, onReveal, onNote, onRemove, onAsk }: {
             <Icon name="sparkle" size={14} />
           </button>
         )}
-        <button className="pill-btn" onClick={() => onRemove(mark.id)} title="Delete" aria-label="Delete highlight">
+        {mark.note.trim() && (
+          <button className="pill-btn" onClick={() => onNote(mark.id, "")} title="Clear this note (the highlight stays)" aria-label="Clear note">
+            <Icon name="close" size={14} />
+          </button>
+        )}
+        <button className="pill-btn" onClick={() => onRemove(mark.id)} title="Delete the highlight and its note" aria-label="Delete highlight">
+          <Icon name="trash" size={14} />
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function LinkNoteCard({ note, connecting, onText, onRemove, onConnect }: {
+  note: LinkNote;
+  connecting: boolean;
+  onText: (id: string, text: string) => void;
+  onRemove: (id: string) => void;
+  onConnect: (id: string | null) => void;
+}) {
+  const text = useDebouncedField(note.text, (v) => onText(note.id, v.trim()));
+  return (
+    <li className={`mark-card link-note${connecting ? " connecting" : ""}`} data-note-id={note.id} data-links={JSON.stringify(note.links)}
+      style={{ "--mark": note.color } as React.CSSProperties}>
+      <GrowingTextarea className="mark-note" placeholder="Write a note, then connect it with +" aria-label="Linked note" rows={2} {...text} />
+      <div className="mark-actions">
+        <span className="link-count">{note.links.length} connected</span>
+        <button className={`pill-btn plus-btn${connecting ? " on" : ""}`} onClick={() => onConnect(connecting ? null : note.id)}
+          title={connecting ? "Finish connecting" : "Connect to highlights, areas or drawings"} aria-label="Connect" aria-pressed={connecting}>
+          <Icon name="plus" size={14} />
+        </button>
+        <button className="pill-btn" onClick={() => onRemove(note.id)} title="Delete this note (connected items stay)" aria-label="Delete linked note">
           <Icon name="trash" size={14} />
         </button>
       </div>

@@ -41,6 +41,24 @@ export function NoteLinks({ markupRef, stage, active }: {
             color: card.style.getPropertyValue("--mark") || "#d99a00" });
         });
       }
+      // Linked notes: one line from the note to each highlight, area or drawing it is connected to.
+      if (markup && scroller) {
+        const clip = scroller.getBoundingClientRect();
+        const view = stage.getBoundingClientRect();
+        document.querySelectorAll<HTMLElement>(".link-note[data-note-id]").forEach((card) => {
+          const box = card.getBoundingClientRect();
+          const y1 = box.top + Math.min(box.height, 30) / 2;
+          if (y1 < clip.top + 4 || y1 > clip.bottom - 4) return;
+          let ids: string[] = [];
+          try { ids = JSON.parse(card.dataset.links ?? "[]"); } catch { /* no lines */ }
+          for (const markId of ids) {
+            const anchor = markup.markAnchor(markId);
+            if (!anchor || anchor.x < view.left || anchor.x > view.right || anchor.y < view.top + 4 || anchor.y > view.bottom - 4) continue;
+            next.push({ id: card.dataset.noteId + ":" + markId, x1: Math.round(box.right), y1: Math.round(y1),
+              x2: Math.round(anchor.x), y2: Math.round(anchor.y), color: card.style.getPropertyValue("--mark") || "#d99a00" });
+          }
+        });
+      }
       const key = JSON.stringify(next);
       if (key !== last.current) { last.current = key; setLines(next); }
     };

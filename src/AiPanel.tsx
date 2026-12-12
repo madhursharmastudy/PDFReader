@@ -156,6 +156,32 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
   const favoritesRaw = useSyncExternalStore(subscribeAiPreferences, () => readSetting(favoritesKey(askProvider)) ?? "");
   const favorites = useMemo(() => parseFavorites(favoritesRaw), [favoritesRaw]);
   const [retry, setRetry] = useState<{ turn: Message; model: string } | null>(null);
+  // One list for every provider's models: the models added in Settings, plus the fixed lists of ChatGPT, Claude and Antigravity.
+  const listSnapshot = useSyncExternalStore(subscribeAiPreferences, () => ["chatgpt", "claude", "agy", "gemini", "openrouter", "custom"]
+    .map((p) => `${readSetting(`folio:ai-model:${p}`) ?? ""}\u0002${readSetting(favoritesKey(p)) ?? ""}`).join("\u0001"));
+  const modelGroups = useMemo(() => {
+    const added = (p: string) => [...new Set([readSetting(`folio:ai-model:${p}`) ?? "", ...parseFavorites(readSetting(favoritesKey(p)))].filter(Boolean))]
+      .map((id) => ({ id, name: id }));
+    const groups: { provider: keyof typeof PROVIDERS; label: string; items: { id: string; name: string }[] }[] = [
+      { provider: "chatgpt", label: "ChatGPT", items: models.length ? models : added("chatgpt") },
+      { provider: "claude", label: "Claude", items: CLAUDE_MODELS },
+      { provider: "gemini", label: geminiMode === "agy" ? "Gemini (Antigravity)" : "Gemini", items: geminiMode === "agy" ? agyModels : added("gemini") },
+      { provider: "openrouter", label: "OpenRouter", items: added("openrouter") },
+      { provider: "custom", label: "Custom endpoint", items: added("custom") },
+    ];
+    for (const group of groups) {
+      if (group.provider === provider && model && !group.items.some((item) => item.id === model)) group.items = [...group.items, { id: model, name: model }];
+      if (!group.items.length) group.items = [{ id: "", name: "Set up…" }];
+    }
+    return groups;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listSnapshot, models, agyModels, geminiMode, provider, model]);
+  const chooseModel = (value: string) => {
+    const at = value.indexOf("|");
+    const next = value.slice(0, at), id = value.slice(at + 1);
+    saveAiPreference("folio:ai-provider", next);
+    saveAiPreference(`folio:ai-model:${next === "gemini" && geminiMode === "agy" ? "agy" : next}`, id);
+  };
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -354,9 +380,11 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
     <aside className="ai-panel" aria-label="Ask AI">
       <header className="ai-head">
         <div className="ai-title"><Icon name="sparkle" size={16} /> Ask AI</div>
-        {ai && <select className="ai-provider" aria-label="AI provider" value={provider} disabled={!!busy}
-          onChange={event => saveAiPreference("folio:ai-provider", event.target.value)}>
-          {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        {ai && <select className="ai-provider" aria-label="Model" title={model || PROVIDERS[provider]} value={`${provider}|${model}`} disabled={!!busy}
+          onChange={event => chooseModel(event.target.value)}>
+          {modelGroups.map((group) => <optgroup key={group.provider} label={group.label}>
+            {group.items.map((item) => <option key={`${group.provider}|${item.id}`} value={`${group.provider}|${item.id}`}>{item.name || "Default model"}</option>)}
+          </optgroup>)}
         </select>}
         <div className="ai-head-actions">
           <button ref={newConversationRef} className="pill-btn" title="New conversation" aria-label="New conversation" disabled={!messages.length || !!busy} onClick={() => setConfirmNew(true)}>
@@ -549,19 +577,13 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
         </form>
         {ready && (
           <div className="ai-meta">
-            {canShoot ? (
+            {canShoot && (
               <>
-                <select className="model-pick" value={model} onChange={(e) => saveAiPreference(modelKey, e.target.value)} aria-label="Model" title={model}>
-                  {[model, ...favorites.filter((id) => id !== model)].map((id) => <option key={id} value={id}>{id}</option>)}
-                </select>
                 <button type="button" className="model-star" aria-pressed={favorites.includes(model)} onClick={toggleFavorite}
-                  title={favorites.includes(model) ? "Remove from the quick list" : "Add to the quick list (for switching when a limit runs out)"}>{favorites.includes(model) ? "★" : "☆"}</button>
-                <button type="button" className="link small" onClick={onSettings} title="Choose another model in Settings">More…</button>
+                  title={favorites.includes(model) ? "Remove this model from the list" : "Add this model to the list"}>{favorites.includes(model) ? "★" : "☆"}</button>
+                <button type="button" className="link small" onClick={onSettings} title="Add another model in Settings">Add model…</button>
               </>
-            ) :
-            <select value={model} onChange={(e) => saveAiPreference(modelKey, e.target.value)} aria-label="Model">
-              {(askProvider === "chatgpt" ? models : askProvider === "agy" ? agyModels : CLAUDE_MODELS).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>}
+            )}
             {askProvider === "chatgpt" ? (
               <span>Using ChatGPT plan · <a href={USAGE_URL} target="_blank" rel="noreferrer">Manage usage</a></span>
             ) : askProvider === "agy" ? <span>Using Antigravity</span> : askProvider === "gemini" ? <span>Billed by Google</span> : askProvider === "openrouter" ? <span>Billed by OpenRouter</span> : askProvider === "custom" ? (
